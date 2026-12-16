@@ -22,6 +22,7 @@ from app.agent import HappinessAgent
 from app.config import Settings
 from app.data import HappinessData
 from app.executor import ExecutorService
+from app.explorer import build_explorer_payload
 from app.main import SSE_HEARTBEAT, _sse_event_stream, create_app
 from app.queries import GetDataArgs, QueryError, QueryService
 from app.store import Store
@@ -105,6 +106,44 @@ class DataLayerTests(unittest.TestCase):
         self.assertEqual(overview["top_pays"][0]["score"], 7.764)
         self.assertEqual([row["rang"] for row in overview["top_pays"]], [1, 2, 3, 4, 5])
         self.assertEqual(len(overview["exemples"]), 4)
+
+
+class ExplorerPayloadTests(unittest.TestCase):
+    @classmethod
+    def setUpClass(cls) -> None:
+        cls.payload = build_explorer_payload(HappinessData(DATA_PATH))
+
+    def test_payload_shape(self) -> None:
+        meta = self.payload["meta"]
+        self.assertEqual(meta["nb_lignes"], 1015)
+        self.assertEqual(meta["nb_pays"], 155)
+        self.assertEqual(meta["derniere_annee"], 2025)
+        self.assertEqual(meta["annees"], [2019, 2020, 2021, 2022, 2023, 2024, 2025])
+        self.assertEqual(len(meta["regions"]), 10)
+        self.assertEqual(len(meta["metriques"]), 11)
+        self.assertEqual(len(self.payload["lignes"]), 1015)
+        self.assertEqual(len(self.payload["pays"]), 155)
+
+    def test_rows_are_compact_tuples_and_consistent(self) -> None:
+        columns = self.payload["meta"]["colonnes"]
+        self.assertEqual(len(columns), 13)
+        for row in self.payload["lignes"]:
+            self.assertEqual(len(row), len(columns))
+        by_column = {name: index for index, name in enumerate(columns)}
+        finland_2025 = next(
+            row
+            for row in self.payload["lignes"]
+            if row[by_column["iso3"]] == "FIN" and row[by_column["annee"]] == 2025
+        )
+        self.assertEqual(finland_2025[by_column["score"]], 7.764)
+        self.assertEqual(finland_2025[by_column["rang"]], 1)
+
+    def test_countries_are_sorted_and_carry_regions(self) -> None:
+        names = [country["nom"] for country in self.payload["pays"]]
+        self.assertEqual(names, sorted(names))
+        finland = next(country for country in self.payload["pays"] if country["iso3"] == "FIN")
+        self.assertEqual(finland, {"iso3": "FIN", "nom": "Finlande", "region": "Europe de l'Ouest"})
+
 
 
 # ---------------------------------------------------------------------------
@@ -343,14 +382,17 @@ class StoreTests(TempDirTestCase):
         self.assertEqual(chart["csv_url"], "/api/datasets/ds_0123456789abcdef/csv")
 
         history = store.load_history(sid, limit=12)
-        self.assertEqual(len(history), 3)
-        self.assertNotIn("Contexte interne", history[0]["content"])
-        self.assertIn("Contexte interne du tour précédent", history[1]["content"])
-        self.assertIn("ds_0123456789abcdef", history[1]["content"])
-        self.assertIn("fig = px.bar(df)", history[1]["content"])
+        # A past chart is replayed as tool calls, so its code never appears as answer text.
+        roles = [m["role"] for m in history]
+        self.assertEqual(roles[:5], ["user", "assistant", "tool", "assistant", "tool"])
+        arguments = history[1]["tool_calls"][0]["function"]["arguments"]
+        self.assertIn("ds_0123456789abcdef", arguments)
+        self.assertIn("fig = px.bar(df)", arguments)
+        self.assertFalse(any("px.bar" in (m.get("content") or "") for m in history))
         limited = store.load_history(sid, limit=2)
-        self.assertEqual([m["role"] for m in limited], ["assistant", "user"])
-        self.assertEqual(limited[0]["content"], history[1]["content"])
+        # The limit counts stored messages, so tool calls and results stay paired.
+        self.assertEqual(limited[0]["role"], "assistant")
+        self.assertEqual(limited[-1]["role"], "user")
 
 
 # ---------------------------------------------------------------------------
@@ -500,11 +542,13 @@ class AgentTests(TempDirTestCase):
 
         sent = second_turn_view["messages"]
         self.assertEqual(sent[0]["role"], "system")
-        self.assertEqual([m["role"] for m in sent[1:]], ["user", "assistant", "user"])
-        self.assertIn("Contexte interne du tour précédent", sent[2]["content"])
-        self.assertIn("dataset_id utilisé : " + record["dataset_id"], sent[2]["content"])
-        self.assertIn("px.bar", sent[2]["content"])
-        self.assertEqual(sent[3]["content"], "Et en 2024 ?")
+        roles = [m["role"] for m in sent[1:]]
+        self.assertEqual(roles, ["user", "assistant", "tool", "assistant", "tool", "user"])
+        replay = sent[2]["tool_calls"][0]["function"]["arguments"]
+        self.assertIn(record["dataset_id"], replay)
+        self.assertIn("px.bar", replay)
+        self.assertFalse(any("px.bar" in (m.get("content") or "") for m in sent[1:]))
+        self.assertEqual(sent[-1]["content"], "Et en 2024 ?")
 
     def test_previous_chart_cannot_be_presented_again(self) -> None:
         record: dict[str, Any] = {}
@@ -619,6 +663,37 @@ class AgentTests(TempDirTestCase):
         self.assertEqual(session["messages"], [])
 
 
+LEAKED_REPLY = "[Contexte interne du tour précédent]\n```python\nfig = go.Figure()\n```"
+
+
+class ReplyGuardTests(TempDirTestCase):
+    build_agent = AgentTests.build_agent
+
+    def test_code_written_as_text_is_retried_until_tools_are_used(self) -> None:
+        record: dict[str, Any] = {}
+        llm = ScriptedLLM([{"role": "assistant", "content": LEAKED_REPLY}, *happy_path_steps(record)])
+        agent, _, _ = self.build_agent(llm)
+        events = collect(agent, None, "Un radar pour la France")
+        self.assertEqual([e["event"] for e in events][-3:], ["chart", "final", "done"])
+
+    def test_rendered_chart_is_shown_without_present_answer(self) -> None:
+        record: dict[str, Any] = {}
+        text = {"role": "assistant", "content": LEAKED_REPLY}
+        llm = ScriptedLLM([*happy_path_steps(record)[:2], text, text, text])
+        agent, _, _ = self.build_agent(llm)
+        events = collect(agent, None, "Top 5")
+        self.assertEqual([e["event"] for e in events][-3:], ["chart", "final", "done"])
+        self.assertNotIn("go.Figure", events[-2]["data"]["content"])
+
+    def test_persistent_code_reply_is_never_displayed(self) -> None:
+        llm = ScriptedLLM([{"role": "assistant", "content": LEAKED_REPLY}] * 3)
+        agent, _, _ = self.build_agent(llm)
+        events = collect(agent, None, "Un radar pour la France")
+        names = [e["event"] for e in events]
+        self.assertIn("error", names)
+        self.assertNotIn("final", names)
+
+
 class SseStreamTests(unittest.TestCase):
     def test_heartbeats_are_sent_during_silent_model_calls(self) -> None:
         async def slow_source():
@@ -721,6 +796,34 @@ class ApiTests(TempDirTestCase):
             self.assertEqual(len(csv_text.strip().splitlines()), 6)  # header + 5 countries
             self.assertIn("Finlande", csv_text)
 
+            # Filtering an AI chart re-runs its code on a filtered copy of its dataset.
+            filtered = client.post(
+                f"/api/charts/{record['chart_id']}/filter", json={"pays": ["FIN", "ISL"]}
+            )
+            self.assertEqual(filtered.status_code, 200, filtered.text)
+            filtered_payload = filtered.json()
+            self.assertEqual(filtered_payload["nb_lignes"], 2)
+            self.assertEqual(filtered_payload["nb_lignes_source"], 5)
+            self.assertEqual(len(filtered_payload["figure"]["data"][0]["x"]), 2)
+            self.assertEqual(filtered_payload["filtres"], {"pays": ["FIN", "ISL"]})
+
+            empty_filter = client.post(
+                f"/api/charts/{record['chart_id']}/filter", json={"pays": ["FRA"]}
+            )
+            self.assertEqual(empty_filter.status_code, 400)
+            self.assertIn("Aucune ligne", empty_filter.json()["detail"])
+
+            missing_column = client.post(
+                f"/api/charts/{record['chart_id']}/filter", json={"regions": ["Europe de l'Ouest"]}
+            )
+            self.assertEqual(missing_column.status_code, 400)
+            self.assertIn("region", missing_column.json()["detail"])
+
+            self.assertEqual(
+                client.post("/api/charts/ch_unknown/filter", json={"annees": [2025]}).status_code,
+                404,
+            )
+
             self.assertEqual(client.get("/api/sessions/s_unknown").status_code, 404)
             self.assertEqual(client.get("/api/charts/ch_unknown").status_code, 404)
             self.assertEqual(client.get("/api/datasets/ds_0000000000000000/csv").status_code, 404)
@@ -733,6 +836,19 @@ class ApiTests(TempDirTestCase):
             self.assertEqual(final2["content"], "Réponse de suivi.")
             session2 = client.get(f"/api/sessions/{session_id}").json()
             self.assertEqual([m["role"] for m in session2["messages"]], ["user", "assistant", "user", "assistant"])
+
+    def test_explorer_endpoint_returns_compact_dataset(self) -> None:
+        app = create_app(app_settings=make_settings(self._tmp))
+        with TestClient(app) as client:
+            response = client.get("/api/explorer/data")
+            self.assertEqual(response.status_code, 200)
+            self.assertIn("max-age=300", response.headers.get("cache-control", ""))
+            payload = response.json()
+            self.assertEqual(len(payload["lignes"]), 1015)
+            self.assertEqual(len(payload["pays"]), 155)
+            self.assertEqual(payload["meta"]["derniere_annee"], 2025)
+            self.assertEqual(len(payload["lignes"][0]), len(payload["meta"]["colonnes"]))
+            self.assertEqual(payload["pays"][0]["nom"], "Afghanistan")
 
     def test_missing_model_key_is_exposed_in_overview(self) -> None:
         app = create_app(app_settings=make_settings(self._tmp, openai_api_key=""))

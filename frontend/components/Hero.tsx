@@ -1,7 +1,9 @@
 "use client";
 
+import Link from "next/link";
+
 import type { Overview } from "@/lib/types";
-import { ArrowUpRight, RefreshIcon } from "./icons";
+import { ArrowUpRight, ChartIcon, RefreshIcon } from "./icons";
 
 const FALLBACK_PROMPTS = [
   "Compare les 10 pays les plus heureux en 2025.",
@@ -69,6 +71,17 @@ export default function Hero({
               ))}
             </ul>
           </div>
+
+          <Link href="/explorer" className="heroExploreLink">
+            <span className="heroExploreIcon" aria-hidden>
+              <ChartIcon width={17} height={17} />
+            </span>
+            <span className="heroExploreText">
+              <strong>Explorer les 10 graphiques</strong>
+              <small>Filtrer par période, région et pays</small>
+            </span>
+            <ArrowUpRight width={17} height={17} className="heroExploreArrow" />
+          </Link>
         </div>
 
         <aside className="podium" aria-label={`Palmarès ${latestYear}`}>

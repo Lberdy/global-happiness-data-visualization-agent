@@ -1,5 +1,6 @@
 "use client";
 
+import Link from "next/link";
 import { useCallback, useEffect, useRef, useState } from "react";
 
 import { getOverview, getSession, streamChat } from "@/lib/api";
@@ -15,7 +16,7 @@ import Composer from "./Composer";
 import Hero from "./Hero";
 import MessageList from "./MessageList";
 import Sidebar from "./Sidebar";
-import { PlusIcon, SunMark } from "./icons";
+import { PlusIcon, ChartIcon, SunMark } from "./icons";
 
 const SESSION_KEY = "lindice.session.v1";
 
@@ -319,15 +320,25 @@ export default function Chat() {
             </span>
             <span className="mobileBrandName">L’Indice</span>
           </div>
-          <button
-            type="button"
-            className="mobileNewChat"
-            onClick={handleNewChat}
-            disabled={!hasConversation}
-          >
-            <PlusIcon width={16} height={16} />
-            Nouvelle conversation
-          </button>
+          <div className="mobileActions">
+            <Link
+              href="/explorer"
+              className="mobileIconButton"
+              aria-label="Explorer les données"
+              title="Explorer les données"
+            >
+              <ChartIcon width={17} height={17} />
+            </Link>
+            <button
+              type="button"
+              className="mobileNewChat"
+              onClick={handleNewChat}
+              disabled={!hasConversation}
+            >
+              <PlusIcon width={16} height={16} />
+              Nouvelle conversation
+            </button>
+          </div>
         </div>
 
         {!booted ? (

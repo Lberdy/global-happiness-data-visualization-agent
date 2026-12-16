@@ -17,6 +17,12 @@ from .agent import HappinessAgent, LLMClient
 from .config import Settings, settings as default_settings
 from .data import HappinessData
 from .executor import ExecutorService
+from .explorer import (
+    ChartFilterError,
+    ChartFilterRequest,
+    build_explorer_payload,
+    render_filtered_chart,
+)
 from .queries import QueryError, QueryService
 from .store import Store
 
@@ -185,6 +191,40 @@ def create_app(app_settings: Settings | None = None, llm: LLMClient | None = Non
             "model": svc.settings.openai_model,
         }
         return payload
+
+    @app.get("/api/explorer/data")
+    async def explorer_data(request: Request) -> JSONResponse:
+        """Whole dataset in a compact shape, for the interactive explorer page."""
+        svc = services(request)
+        return JSONResponse(
+            content=build_explorer_payload(svc.data),
+            headers={"Cache-Control": "public, max-age=300"},
+        )
+
+    @app.post("/api/charts/{chart_id}/filter")
+    async def filter_chart(
+        chart_id: str, payload: ChartFilterRequest, request: Request
+    ) -> dict[str, Any]:
+        """Re-run a stored chart on a filtered copy of its own dataset."""
+        svc = services(request)
+        chart = svc.store.get_chart(chart_id)
+        if chart is None:
+            raise HTTPException(status_code=404, detail="Graphique introuvable.")
+        try:
+            dataset_path = svc.queries.dataset_path(chart["dataset_id"])
+        except QueryError as exc:
+            raise HTTPException(status_code=404, detail=str(exc)) from exc
+        try:
+            return await asyncio.to_thread(
+                render_filtered_chart,
+                chart=chart,
+                dataset_path=dataset_path,
+                payload=payload,
+                data=svc.data,
+                executor=svc.executor,
+            )
+        except ChartFilterError as exc:
+            raise HTTPException(status_code=400, detail=str(exc)) from exc
 
     @app.post("/api/chat")
     async def chat(payload: ChatRequest, request: Request) -> StreamingResponse:

@@ -162,6 +162,16 @@ Scénarios vérifiés de bout en bout avec ce dispositif : classement 2025, ques
 SQLite), panne du fournisseur (une seule carte d’erreur, puis « Réessayer »), modèle lent (35 s de silence par
 appel), affichage mobile 390 px.
 
+## Explorateur de données
+
+La page <http://localhost:3000/explorer> présente dix graphiques interactifs (classement, distribution,
+évolution, PIB et score, deux composantes au choix, profil des régions, corrélations, écarts, trajectoires,
+intervalles de confiance) avec des filtres communs : période, pays et régions. Elle fonctionne sans clé API.
+
+Sous chaque graphique de l’agent, « Explorer ces données » affiche les lignes utilisées, les filtre et permet de
+rejouer le graphique. Seuls les filtres présents dans ses données sont proposés (année, région, pays). Si le
+code d’origine attend davantage de lignes que la sélection, un message invite à élargir le filtre.
+
 ## API HTTP
 
 | Méthode | Route | Description |
@@ -172,6 +182,8 @@ appel), affichage mobile 390 px.
 | `GET` | `/api/sessions/{id}` | Session complète : messages et graphiques associés (pour restaurer l’interface). |
 | `GET` | `/api/charts/{id}` | Graphique seul (figure Plotly, code, dataset). |
 | `GET` | `/api/datasets/{id}/csv` | Téléchargement de l’extrait de données utilisé par un graphique. |
+| `GET` | `/api/explorer/data` | Jeu de données complet en format compact, pour l’explorateur. |
+| `POST` | `/api/charts/{id}/filter` | Corps `{ "annees"?, "regions"?, "pays"? }`. Réexécute le code du graphique sur les lignes filtrées, sans rien enregistrer. |
 
 Événements SSE de `/api/chat` :
 
@@ -214,7 +226,7 @@ obligatoire (échelle, contributions, pays manquants, corrélation ≠ causalit�
 ## Tests
 
 ```powershell
-# Backend : 26 tests (données, requêtes, sandbox, store, agent, SSE, API) — aucun appel réseau
+# Backend : 33 tests (données, requêtes, explorateur, sandbox, store, agent, SSE, API) — aucun appel réseau
 cd backend
 python -m unittest discover -s tests -v
 
@@ -226,7 +238,7 @@ cmd /c "npm.cmd run build"
 
 La suite backend utilise un faux modèle scripté (`ScriptedLLM`) : elle vérifie le déroulement complet d’un
 tour (SSE, création du graphique, titre final, statistiques imprimées transmises au modèle), la mémoire de
-suivi (bloc de contexte interne présent dans l’historique), le refus de réafficher un graphique d’un tour
+suivi (graphiques précédents rejoués comme appels d’outils), le refus de réafficher un graphique d’un tour
 précédent, les erreurs modèle (un seul événement `error`), les commentaires de maintien de connexion SSE, la
 suppression d’une question abandonnée lorsque le client se déconnecte pendant l’appel au modèle, ainsi que les
 rejets de la sandbox (`import os`, `open`, `getattr`, attributs `__…__`, `to_csv`, `np.savetxt`, `fig.show()`,
@@ -282,7 +294,8 @@ backend/
   .env.example
 frontend/
   app/               layout, page, styles globaux, icône
-  components/        Chat, Sidebar, Hero, MessageList, ChartCard, PlotlyChart, Composer, icônes
+  components/        Chat, Sidebar, Hero, MessageList, ChartCard, PlotlyChart, Composer, icônes,
+                     Explorer, ExplorerFilters, ExplorerChart, ChartDataExplorer
   lib/               types partagés et client HTTP/SSE
   types/             déclaration de types pour plotly.js-dist-min
   next.config.ts     proxy /api/* vers BACKEND_URL

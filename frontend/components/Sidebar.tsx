@@ -1,7 +1,9 @@
 "use client";
 
+import Link from "next/link";
+
 import type { Overview } from "@/lib/types";
-import { PlusIcon, SunMark } from "./icons";
+import { ArrowUpRight, ChartIcon, PlusIcon, SunMark } from "./icons";
 
 function formatInt(value: number): string {
   return value.toLocaleString("fr-FR");
@@ -55,6 +57,17 @@ export default function Sidebar({
         <PlusIcon width={18} height={18} />
         Nouvelle conversation
       </button>
+
+      <Link href="/explorer" className="sideExploreLink">
+        <span className="sideExploreIcon" aria-hidden>
+          <ChartIcon width={17} height={17} />
+        </span>
+        <span className="sideExploreText">
+          <strong>Explorer les données</strong>
+          <small>10 graphiques filtrables</small>
+        </span>
+        <ArrowUpRight width={15} height={15} className="sideExploreArrow" />
+      </Link>
 
       <section className="sideSection" aria-label="Jeu de données">
         <p className="sideLabel">Jeu de données</p>

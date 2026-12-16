@@ -28,6 +28,87 @@ export type Figure = {
   layout: Record<string, unknown>;
 };
 
+export type MetricId =
+  | "score"
+  | "rang"
+  | "pib"
+  | "soutien"
+  | "sante"
+  | "liberte"
+  | "generosite"
+  | "corruption"
+  | "dystopia"
+  | "ic_bas"
+  | "ic_haut";
+
+export type ExplorerMetric = {
+  id: MetricId;
+  label: string;
+  courte: string;
+  unite: string;
+};
+
+export type ExplorerCountry = {
+  iso3: string;
+  nom: string;
+  region: string;
+};
+
+/** Compact row: [annee, iso3, score, rang, pib, soutien, sante, liberte, generosite, corruption, dystopia, ic_bas, ic_haut]. */
+export type ExplorerRow = [
+  number,
+  string,
+  number,
+  number,
+  number,
+  number,
+  number,
+  number,
+  number,
+  number,
+  number,
+  number,
+  number,
+];
+
+export type ExplorerPayload = {
+  meta: {
+    annees: number[];
+    regions: string[];
+    metriques: ExplorerMetric[];
+    colonnes: string[];
+    nb_lignes: number;
+    nb_pays: number;
+    derniere_annee: number;
+    note_corruption: string;
+    note_score: string;
+  };
+  pays: ExplorerCountry[];
+  lignes: ExplorerRow[];
+};
+
+export type ExplorerFilters = {
+  anneeDebut: number;
+  anneeFin: number;
+  regions: string[];
+  pays: string[];
+};
+
+export type ChartFilter = {
+  annees?: number[];
+  regions?: string[];
+  pays?: string[];
+};
+
+export type FilteredChart = {
+  figure: Figure;
+  nb_lignes: number;
+  nb_lignes_source: number;
+  colonnes: string[];
+  avertissements: string[];
+  filtres: ChartFilter;
+};
+
 export type ChartPayload = {
   id: string;
   title: string;
