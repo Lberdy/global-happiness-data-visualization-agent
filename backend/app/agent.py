@@ -13,10 +13,14 @@ from .data import HappinessData
 from .executor import ExecutorService
 from .prompts import SYSTEM_PROMPT
 from .queries import QueryService
+from .replies import clean_reply, is_leak
 from .store import Store
 from .tools import ToolRuntime, build_tools_schema
 
 logger = logging.getLogger("lindice.agent")
+
+
+FALLBACK_EXPLANATION = "Voici le graphique demandé. Posez une question de suivi pour obtenir une analyse."
 
 
 class AgentError(Exception):
@@ -133,6 +137,19 @@ def _status(step_id: str, stage: str, state: str, label: str) -> dict[str, Any]:
     return {"event": "status", "data": {"id": step_id, "stage": stage, "state": state, "label": label}}
 
 
+def _correction(rendered_chart_id: str | None) -> str:
+    if rendered_chart_id:
+        return (
+            f"[Message automatique] Le graphique n'est pas encore affiché. Appelle maintenant l'outil "
+            f"present_answer avec chart_id={rendered_chart_id}, un titre et l'explication en français."
+        )
+    return (
+        "[Message automatique] Ta réponse précédente n'a rien affiché. N'écris jamais de code ni d'appel "
+        "d'outil en texte. Si la demande porte sur les données, appelle les outils : get_data, render_chart "
+        "puis present_answer. Sinon, réponds en texte français simple."
+    )
+
+
 def _now() -> float:
     import time
 
@@ -169,6 +186,28 @@ class HappinessAgent:
             self._llm = OpenAICompatibleLLM(self.settings)
         return self._llm
 
+    def _finish_with_chart(
+        self,
+        session_id: str,
+        runtime: ToolRuntime,
+        chart_id: str,
+        title: str | None,
+        explanation: str,
+    ) -> list[dict[str, Any]]:
+        """Persist the answer and return the events that display the chart."""
+        chart = dict(runtime.charts_created[chart_id])
+        if title:
+            chart["title"] = title
+            self.store.update_chart_title(chart_id, title)
+        explanation = explanation or FALLBACK_EXPLANATION
+        message_id = self.store.add_message(session_id, "assistant", explanation, chart_id=chart_id)
+        return [
+            _status("think", "think", "done", "Analyse terminée"),
+            {"event": "chart", "data": chart},
+            {"event": "final", "data": {"message_id": message_id, "content": explanation, "chart_id": chart_id}},
+            {"event": "done", "data": {}},
+        ]
+
     async def stream_turn(self, raw_session_id: str | None, user_message: str) -> AsyncIterator[dict[str, Any]]:
         """Yield SSE-ready events for one user turn, including conversation memory."""
         message = (user_message or "").strip()
@@ -191,6 +230,7 @@ class HappinessAgent:
         yield {"event": "session", "data": {"session_id": session_id}}
         user_message_id = self.store.add_message(session_id, "user", message)
         tool_counter = 0
+        corrections = 0
         finished = False
         # True once the turn reached a final answer (persisted) or a reported error:
         # from then on the user message must stay in the session history.
@@ -217,9 +257,31 @@ class HappinessAgent:
 
                 tool_calls = assistant.get("tool_calls") or []
                 if not tool_calls:
-                    content = (assistant.get("content") or "").strip()
+                    raw = (assistant.get("content") or "").strip()
+                    content = clean_reply(raw)
+                    leaked = is_leak(raw)
+                    rendered = next(reversed(runtime.charts_created), None)
+                    # A plain answer after get_data may be legitimate, so it is questioned only once.
+                    limit = 2 if (leaked or rendered or not content) else 1 if runtime.get_data_calls else 0
+                    if corrections < limit:
+                        corrections += 1
+                        logger.info("reply_rejected session=%s leaked=%s rendered=%s", session_id, leaked, bool(rendered))
+                        messages.append({"role": "assistant", "content": "(réponse non affichée)"})
+                        messages.append({"role": "user", "content": _correction(rendered)})
+                        continue
+                    if rendered:
+                        # The chart exists: show it even if the model never called present_answer.
+                        for event in self._finish_with_chart(session_id, runtime, rendered, None, content):
+                            settled = True
+                            yield event
+                        finished = True
+                        return
                     if not content:
-                        raise AgentError("Le modèle a renvoyé une réponse vide. Reformulez votre question.")
+                        raise AgentError(
+                            "Le modèle n'a pas réussi à produire le graphique. Réessayez ou reformulez la demande."
+                            if leaked
+                            else "Le modèle a renvoyé une réponse vide. Reformulez votre question."
+                        )
                     yield _status(think_step, "think", "done", "Réponse prête")
                     message_id = self.store.add_message(session_id, "assistant", content, None)
                     settled = True
@@ -273,27 +335,15 @@ class HappinessAgent:
                     )
 
                     if name == "present_answer" and result.get("ok"):
-                        chart = dict(runtime.charts_created[result["chart_id"]])
-                        chart["title"] = result["titre"]
-                        self.store.update_chart_title(result["chart_id"], result["titre"])
-                        message_id = self.store.add_message(
+                        for event in self._finish_with_chart(
                             session_id,
-                            "assistant",
-                            result["explication"],
-                            chart_id=result["chart_id"],
-                        )
-                        settled = True
-                        yield _status(think_step, "think", "done", "Analyse terminée")
-                        yield {"event": "chart", "data": chart}
-                        yield {
-                            "event": "final",
-                            "data": {
-                                "message_id": message_id,
-                                "content": result["explication"],
-                                "chart_id": result["chart_id"],
-                            },
-                        }
-                        yield {"event": "done", "data": {}}
+                            runtime,
+                            result["chart_id"],
+                            result["titre"],
+                            clean_reply(result["explication"]),
+                        ):
+                            settled = True
+                            yield event
                         finished = True
                         return
 
@@ -305,6 +355,13 @@ class HappinessAgent:
                         }
                     )
 
+            rendered = next(reversed(runtime.charts_created), None)
+            if rendered:
+                for event in self._finish_with_chart(session_id, runtime, rendered, None, ""):
+                    settled = True
+                    yield event
+                finished = True
+                return
             raise AgentError(
                 "L'agent n'a pas pu terminer dans le nombre d'étapes imparti. Reformulez la demande de façon plus directe."
             )

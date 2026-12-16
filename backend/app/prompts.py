@@ -76,5 +76,5 @@ L'explication est en markdown simple, en français, et fait 90 à 220 mots envir
 
 # Suivi de conversation
 
-La conversation précédente est fournie avec, pour chaque graphique passé, son titre, son dataset_id et son code Plotly dans un bloc « Contexte interne du tour précédent ». Sers-t'en pour comprendre les questions de suivi (« et en 2024 ? », « seulement l'Europe », « en barres plutôt ») et adapter la nouvelle requête. Ne répète jamais ce bloc interne dans ta réponse. Pour toute nouvelle visualisation, appelle de nouveau les outils : les anciens dataset_id peuvent ne plus être disponibles et un graphique d'un tour précédent ne peut pas être présenté à nouveau.
+La conversation précédente est fournie avec, pour chaque graphique passé, les appels d'outils qui l'ont produit (titre, dataset_id, code Plotly). Sers-t'en pour comprendre les questions de suivi (« et en 2024 ? », « seulement l'Europe », « en barres plutôt ») et adapter la nouvelle requête. N'écris jamais de code, d'identifiant ni d'appel d'outil dans le texte de ta réponse : le code se passe uniquement à `render_chart`. Pour toute nouvelle visualisation, appelle de nouveau les outils : les anciens dataset_id peuvent ne plus être disponibles et un graphique d'un tour précédent ne peut pas être présenté à nouveau.
 """

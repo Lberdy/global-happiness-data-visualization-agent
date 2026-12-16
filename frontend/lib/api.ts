@@ -1,4 +1,11 @@
-import type { Overview, ServerEvent, SessionResponse } from "./types";
+import type {
+  ChartFilter,
+  ExplorerPayload,
+  FilteredChart,
+  Overview,
+  ServerEvent,
+  SessionResponse,
+} from "./types";
 
 const API_BASE = (process.env.NEXT_PUBLIC_API_BASE ?? "").replace(/\/$/, "");
 
@@ -44,6 +51,40 @@ export async function getSession(sessionId: string, signal?: AbortSignal): Promi
   if (response.status === 404) return null;
   if (!response.ok) throw new Error(await readError(response));
   return (await response.json()) as SessionResponse;
+}
+
+export async function getExplorerData(signal?: AbortSignal): Promise<ExplorerPayload> {
+  let response: Response;
+  try {
+    response = await fetch(apiUrl("/api/explorer/data"), { signal, cache: "no-store" });
+  } catch (error) {
+    if ((error as Error).name === "AbortError") throw error;
+    throw new Error("Impossible de joindre le service de données. Vérifiez que le backend est démarré.");
+  }
+  if (!response.ok) throw new Error(await readError(response));
+  return (await response.json()) as ExplorerPayload;
+}
+
+export async function filterChart(
+  chartId: string,
+  filters: ChartFilter,
+  signal?: AbortSignal,
+): Promise<FilteredChart> {
+  let response: Response;
+  try {
+    response = await fetch(apiUrl(`/api/charts/${encodeURIComponent(chartId)}/filter`), {
+      method: "POST",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify(filters),
+      signal,
+      cache: "no-store",
+    });
+  } catch (error) {
+    if ((error as Error).name === "AbortError") throw error;
+    throw new Error("Impossible de joindre le serveur pour recalculer le graphique.");
+  }
+  if (!response.ok) throw new Error(await readError(response));
+  return (await response.json()) as FilteredChart;
 }
 
 export async function streamChat(options: {

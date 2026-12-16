@@ -8,6 +8,8 @@ from datetime import datetime, timezone
 from pathlib import Path
 from typing import Any, Iterator
 
+from .replies import clean_reply
+
 SCHEMA = """
 CREATE TABLE IF NOT EXISTS sessions (
     id TEXT PRIMARY KEY,
@@ -205,14 +207,40 @@ class Store:
         for row in rows:
             content = row["content"]
             chart_row = charts.get(row["chart_id"])
-            if chart_row is not None:
-                # Internal context for follow-up questions; never shown in the UI.
-                content += (
-                    "\n\n[Contexte interne du tour précédent — ne pas répéter littéralement]\n"
-                    f"Graphique affiché : « {chart_row['title']} »\n"
-                    f"dataset_id utilisé : {chart_row['dataset_id']}\n"
-                    "Code Plotly qui a produit ce graphique :\n"
-                    f"```python\n{chart_row['code']}\n```"
-                )
-            history.append({"role": row["role"], "content": content})
+            if chart_row is None:
+                if row["role"] == "assistant":
+                    # Older turns may have saved leaked code; do not teach it back to the model.
+                    content = clean_reply(content) or "(Réponse précédente non affichée.)"
+                history.append({"role": row["role"], "content": content})
+                continue
+            history.extend(_replay_chart_turn(chart_row, clean_reply(content)))
         return history
+
+
+def _replay_chart_turn(chart: sqlite3.Row, explanation: str) -> list[dict[str, Any]]:
+    """Rebuild a past chart answer as the tool calls that produced it.
+
+    Text placed in an assistant message gets imitated by the model, so the code of
+    previous charts only ever appears as tool-call arguments.
+    """
+    messages: list[dict[str, Any]] = []
+    steps = [
+        (
+            "render_chart",
+            {"dataset_id": chart["dataset_id"], "titre": chart["title"], "code": chart["code"]},
+            {"ok": True, "chart_id": chart["id"]},
+        ),
+        (
+            "present_answer",
+            {"chart_id": chart["id"], "titre": chart["title"], "explication": explanation},
+            {"ok": True, "note": "Affiché. Toute nouvelle demande exige get_data puis un nouveau graphique."},
+        ),
+    ]
+    for name, arguments, result in steps:
+        call_id = f"past_{name}_{chart['id']}"
+        function = {"name": name, "arguments": json.dumps(arguments, ensure_ascii=False)}
+        messages.append(
+            {"role": "assistant", "content": None, "tool_calls": [{"id": call_id, "type": "function", "function": function}]}
+        )
+        messages.append({"role": "tool", "tool_call_id": call_id, "content": json.dumps(result, ensure_ascii=False)})
+    return messages
